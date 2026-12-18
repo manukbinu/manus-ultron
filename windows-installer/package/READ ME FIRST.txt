@@ -1,0 +1,41 @@
+ULTRON - your voice assistant
+=============================
+
+INSTALL (one time, about 15 minutes, needs internet)
+
+  1. Right-click the ZIP file and choose "Extract All...", then "Extract".
+  2. In the window that opens, open the "Ultron-for-Windows" folder and
+     double-click "Install Ultron".
+     - If Windows says "Windows protected your PC": click "More info",
+       then "Run anyway".
+     - If Windows asks "Do you want to allow this app to make changes":
+       click "Yes".
+  3. If it asks for an "NVIDIA AI key", paste the key you were given.
+  4. Wait until a message says "Ultron is installed!". Keep the black window
+     open until then.
+
+  On a company laptop, IT security rules can block step 2. If it stops
+  with an error, send the file named in the message to whoever gave you
+  Ultron (or ask IT to allow it).
+
+USE IT
+
+  - Ultron starts by itself every time the computer starts.
+  - To open its window: double-click the red "Ultron" icon on the Desktop.
+  - Talk to it: say "Ultron", then your question.
+      "Ultron, what's the weather?"
+      "Ultron, remind me to call the bank at 4."
+      "Ultron, what time is it in London?"
+  - Or click the glowing ball / type in the box at the bottom.
+  - The first time, it asks you to read 3 short sentences so it only
+    listens to your voice.
+  - Pilot mode ("Ultron, pilot mode. Open Calculator and add 12 and 30.")
+    lets it move the mouse. Press Esc twice or move the mouse to stop it.
+
+  The small red ball near the clock (bottom right) has options:
+  right-click it to mute the microphone, turn off "Start with Windows",
+  or quit.
+
+REMOVE IT
+
+  Start menu > Ultron > Uninstall Ultron.
