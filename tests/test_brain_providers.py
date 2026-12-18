@@ -28,3 +28,38 @@ def test_custom_provider_uses_its_base(monkeypatch):
     monkeypatch.setenv("ULTRON_API_BASE", "https://llm.example/v1/")
     monkeypatch.setenv("ULTRON_API_KEY", "k")
     assert b._endpoint("m")[0] == "https://llm.example/v1/chat/completions"
+
+
+def _sent_body(monkeypatch, provider):
+    """The JSON body _chat posts for ULTRON_PROVIDER=provider ('' = OmniRoute)."""
+    if provider:
+        monkeypatch.setenv("ULTRON_PROVIDER", provider)
+        monkeypatch.setenv(b.PROVIDERS[provider][1], "test-key")
+    else:
+        monkeypatch.delenv("ULTRON_PROVIDER", raising=False)
+    sent = {}
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"model": "m", "choices": [{"message": {"content": "hi"}}]}
+
+    def post(url, json, headers, timeout):
+        sent.update(json)
+        return Reply()
+
+    monkeypatch.setattr(b.httpx, "post", post)
+    b._chat([{"role": "user", "content": "hi"}], tools=False)
+    return sent
+
+
+def test_reasoning_off_for_omniroute_and_nvidia(monkeypatch):
+    """Nemotron thinks by default: without this a reply can come back empty."""
+    assert _sent_body(monkeypatch, "")["reasoning_effort"] == "none"
+    assert _sent_body(monkeypatch, "nvidia")["reasoning_effort"] == "none"
+
+
+def test_reasoning_effort_left_out_for_other_providers(monkeypatch):
+    assert "reasoning_effort" not in _sent_body(monkeypatch, "openai")

@@ -108,6 +108,12 @@ def load_env() -> None:
     }.items():
         os.environ.setdefault(k, v)
     os.environ["PATH"] += os.pathsep + r"C:\Program Files\eSpeak NG"
+    # The Windows setup can give Ultron its own Node.js. Put it first: at login the
+    # machine PATH comes before the user PATH, so an older system-wide Node would
+    # otherwise win and the HUD (Vite needs Node 22.12+) would never open.
+    own_node = Path(os.environ.get("LOCALAPPDATA", "")) / "Ultron" / "node"
+    if os.environ.get("LOCALAPPDATA") and (own_node / "node.exe").is_file():
+        os.environ["PATH"] = str(own_node) + os.pathsep + os.environ["PATH"]
     try:
         for line in KEYS.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
@@ -175,6 +181,58 @@ def _uses_local_omniroute() -> bool:
     return url.hostname in ("127.0.0.1", "localhost", "::1") and url.port == 20128
 
 
+_STOPPING = threading.Event()
+
+
+def _spawn(cmd: list[str], out) -> subprocess.Popen:
+    proc = subprocess.Popen(cmd, cwd=ROOT, stdout=out, stderr=out, creationflags=NOWIN)
+    _CHILDREN.append(proc)
+    return proc
+
+
+def _keep_alive(
+    name: str,
+    proc: subprocess.Popen,
+    start,
+    healthy,
+    every: float = 15,
+    longest: float = 300,
+) -> None:
+    """Start `name` again whenever the process this app started for it has exited.
+
+    `ultron serve` exits when no AI engine answers at startup (the PC logged in
+    before Wi-Fi connected), and the HUD exits when it loses the server; without
+    this Ultron stays brainless until the next restart. While it keeps failing,
+    retries slow down to one every `longest` seconds. Nothing is started when
+    another copy of Ultron's own server/HUD already answers (`healthy`).
+    """
+    delay = every
+    while not _STOPPING.wait(delay):
+        if healthy():
+            delay = every
+            continue
+        if proc.poll() is None:
+            continue
+        if _STOPPING.is_set():  # quitting began while we were checking
+            return
+        if proc in _CHILDREN:  # its PID may be reused: never act on it again
+            _CHILDREN.remove(proc)
+        log.warning(
+            "Ultron %s exited (code %s); starting it again", name, proc.returncode
+        )
+        proc = start()
+        delay = min(delay * 2, longest)
+
+
+def _watch(name: str, proc: subprocess.Popen, start, healthy) -> None:
+    threading.Thread(
+        target=_keep_alive,
+        args=(name, proc, start, healthy),
+        daemon=True,
+        name=f"ultron-{name}-watch",
+    ).start()
+
+
 def ensure_services() -> None:
     """Start OmniRoute and the Ultron server (hidden) unless already running."""
     global API, HUD, HUD_PORT
@@ -204,40 +262,37 @@ def ensure_services() -> None:
     # The server runs straight from Ultron's own Python: `ultron gui` would start it
     # through `uv`, which isn't installed everywhere ("uv is required"), so the HUD
     # alone goes through `ultron gui --no-server`.
+    server_cmd = [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "ultron.cli"]
+    server_cmd += ["serve", "--port", str(port)]
+    hud_cmd = [str(ROOT / ".venv" / "Scripts" / "ultron.exe"), "gui", "--no-browser"]
+    hud_cmd += [
+        "--no-server",
+        "--api-port",
+        str(port),
+        "--frontend-port",
+        str(HUD_PORT),
+    ]
     if not _port_open(port):
         log.info("Starting Ultron server")
-        _CHILDREN.append(
-            subprocess.Popen(
-                [str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "ultron.cli"]
-                + ["serve", "--port", str(port)],
-                cwd=ROOT,
-                stdout=out,
-                stderr=out,
-                creationflags=NOWIN,
-            )
+        _watch(
+            "server",
+            _spawn(server_cmd, out),
+            lambda: _spawn(server_cmd, out),
+            lambda: _is_ultron(port),
         )
     if not _is_hud(HUD_PORT):
         log.info("Starting Ultron HUD")
-        _CHILDREN.append(
-            subprocess.Popen(
-                [
-                    str(ROOT / ".venv" / "Scripts" / "ultron.exe"),
-                    "gui",
-                    "--no-browser",
-                    "--no-server",
-                    "--api-port",
-                    str(port),
-                    "--frontend-port",
-                    str(HUD_PORT),
-                ],
-                cwd=ROOT,
-                stdout=out,
-                stderr=out,
-                creationflags=NOWIN,
-            )
+        _watch(
+            "HUD",
+            _spawn(hud_cmd, out),
+            lambda: _spawn(hud_cmd, out),
+            lambda: _is_hud(HUD_PORT),
         )
+    # Wait for OmniRoute only when Ultron uses it: with ULTRON_PROVIDER (or a remote
+    # router) port 20128 never opens, and waiting would delay "online" by 3 minutes.
+    need_router = _uses_local_omniroute()
     for _ in range(180):
-        if _port_open(20128) and _port_open(port):
+        if (not need_router or _port_open(20128)) and _port_open(port):
             return
         time.sleep(1)
     log.warning("Services did not come up in time")
@@ -266,7 +321,10 @@ def stop_server() -> None:
 def stop_services() -> None:
     import psutil
 
-    for p in _CHILDREN:
+    _STOPPING.set()  # the watchers must not start anything again
+    for p in list(_CHILDREN):
+        if p.poll() is not None:  # already gone: its PID may now be another program's
+            continue
         try:
             for c in psutil.Process(p.pid).children(recursive=True):
                 c.terminate()

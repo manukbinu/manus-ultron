@@ -67,6 +67,17 @@ PROVIDERS = {  # name: (OpenAI-compatible base URL, key name, default model)
 }
 
 
+# Providers known to accept reasoning_effort (checked 2026-12-18). Without it,
+# NVIDIA's Nemotron models think by default and can spend the whole reply's token
+# budget on hidden reasoning, leaving Ultron an empty answer.
+REASONING_EFFORT_HOSTS = ("integrate.api.nvidia.com",)
+
+
+def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
+    """OmniRoute (no headers) and the providers listed above take reasoning_effort."""
+    return not headers or any(host in url for host in REASONING_EFFORT_HOSTS)
+
+
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
     name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
@@ -538,7 +549,7 @@ def _chat(messages: list[dict[str, Any]], tools: bool) -> dict[str, Any]:
     """One non-streamed completion: cloud combo first, local model as backup."""
     url, headers, model = _endpoint(CLOUD_MODEL)
     body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 700}
-    if not headers:  # OmniRoute; providers differ on reasoning_effort, so only there
+    if _accepts_reasoning_effort(url, headers):  # providers differ on it
         body["reasoning_effort"] = "none"
     if tools:
         body["tools"] = _tools()
@@ -576,8 +587,9 @@ def _chat_stream(  # -> Generator[str, None, dict]
         "stream": True,
         "tools": _tools(own_browser),
     }
-    if headers:  # a provider directly: some reject reasoning_effort
+    if not _accepts_reasoning_effort(url, headers):  # some providers reject it
         body.pop("reasoning_effort")
+    if headers:
         if "api.openai.com" in url:  # OpenAI's GPT-6 models refuse a temperature
             body.pop("temperature")
     content, calls, t = "", {}, time.time()
