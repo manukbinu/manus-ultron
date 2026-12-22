@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBargeIn, isPastEcho, tooShortToJudge } from './echo';
+import { isArabic, isBargeIn, isPastEcho, isStop, tooShortToJudge } from './echo';
 
 const SAID = [
   'I started a change to add a restart button in the desktop app and the browser.',
@@ -38,5 +38,22 @@ describe('tooShortToJudge', () => {
   });
   it('still checks the voice of real sentences', () => {
     for (const s of ['I said yes.', 'close the calculator', 'send it to Ravi']) expect(tooShortToJudge(s)).toBe(false);
+  });
+});
+
+describe('Arabic', () => {
+  const NOW = 'الطقس اليوم في دبي مشمس ودرجة الحرارة ثلاثون.';
+  it('tells Arabic replies from English ones', () => {
+    expect(isArabic('فتحت Chrome يا سيدي.')).toBe(true);
+    expect(isArabic('One new email from محمد.')).toBe(false);
+  });
+  it('filters its own voice but lets you interrupt', () => {
+    expect(isPastEcho('الطقس اليوم في دبي مشمس', [NOW])).toBe(true);
+    expect(isPastEcho('ما هو موعد الاجتماع القادم', [NOW])).toBe(false);
+    expect(isBargeIn('افتح المتصفح الآن من فضلك', NOW)).toBe(true);
+  });
+  it('stops on a stop word alone', () => {
+    for (const s of ['توقف', 'توقّف', 'ألترون، توقف.', 'stop', 'Ultron stop']) expect(isStop(s)).toBe(true);
+    expect(isStop('توقف الموسيقى')).toBe(false);
   });
 });

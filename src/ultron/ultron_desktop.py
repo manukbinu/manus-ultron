@@ -39,6 +39,7 @@ import numpy as np
 
 from ultron import voice_id
 from ultron.core.paths import get_config_dir
+from ultron.ultron_voice import bare_arabic, is_arabic
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME_DIR = get_config_dir()
@@ -62,16 +63,22 @@ _DEFAULTS = {
     "wake_threshold": 0.5,
     "follow_up_s": 8,
     "pause_s": 1.1,
+    "language": "en",  # or "ar"; follows "Language you speak" in the window's Settings
+    "accent": "",  # Arabic voice, e.g. "ar-EG"; follows the same setting
 }
 _HALLUCINATION = re.compile(
-    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
+    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay|"
+    r"شكرا|شكرًا|شكرا للمشاهدة|شكرا لكم|اشتركوا في القناة|ترجمة نانسي قنقر)\W*$",
+    re.I,
 )
 _STOP = re.compile(
-    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
+    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup|"
+    r"توقف|قف|اسكت|كفى|يكفي|خلاص|بس|انتظر|[إأا]لغ(اء|ي)?)\b\W*$",
+    re.I,
 )
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
-_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
-_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
+_ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón|[أاآإ]و?ل[اأ]?\s?[تط][يو]?ر[اع]?ون)"
+_WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok|يا|مرحبا)?\W*" + _ULTRON + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
@@ -382,7 +389,9 @@ AUDIO_LOCK = threading.Lock()
 
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
+    # Latin and Arabic letters and digits
+    found = re.findall("[a-z0-9'\u0620-\u06d3]+", text.lower())
+    return [w for w in found if len(w) > 2]
 
 
 def is_echo(heard: str, said: list[str]) -> bool:
@@ -418,7 +427,7 @@ class Mouth:
         threading.Thread(target=self._loop, daemon=True, name="ultron-mouth").start()
 
     def say(self, text: str) -> None:
-        if re.search(r"[a-z0-9]", text, re.I):
+        if re.search(r"[^\W_]", text):  # a letter or digit in any script
             self.q.put((self.gen, text))
 
     def stop(self) -> None:
@@ -443,7 +452,9 @@ class Mouth:
     def _edge(self, text: str) -> np.ndarray | None:
         from ultron import ultron_voice
 
-        return ultron_voice.synth(text, self.s.get("voice") or None)
+        return ultron_voice.synth(
+            text, self.s.get("voice") or None, self.s.get("accent") or ""
+        )
 
     def _local(self, text: str, gen: int) -> None:
         import comtypes.client
@@ -551,12 +562,16 @@ class Brain:
                         break
                     full += delta
                     pending += delta
-                    while m := re.match(r"^([\s\S]*?[.!?…।])(\s+)", pending):
+                    while m := re.match(r"^([\s\S]*?[.!?…।؟])(\s+)", pending):
                         self.mouth.say(_persona(m.group(1)))
                         pending = pending[m.end() :]
         except Exception as exc:
             log.warning("Brain request failed: %s", exc)
-            full = full or "Sorry sir, I can't reach my brain right now."
+            full = full or (
+                "عذرًا سيدي، لا أستطيع الوصول إلى عقلي الآن."
+                if is_arabic(text)
+                else "Sorry sir, I can't reach my brain right now."
+            )
             pending = pending or full
         if gen == self.mouth.gen:
             self.mouth.say(_persona(pending))
@@ -613,6 +628,7 @@ class Ears:
     def __init__(self, app: UltronApp):
         self.app = app
         self.restart = threading.Event()
+        self.lang = "en"  # what the loaded models are for
 
     def _models(self):
         from faster_whisper import WhisperModel
@@ -620,12 +636,65 @@ class Ears:
         # No ready-made offline "Ultron" detector exists, so a tiny Whisper model checks the
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
         wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
-        stt = WhisperModel(
-            os.environ.get("ULTRON_DESKTOP_STT", "base.en"),
-            device="cpu",
-            compute_type="int8",
-        )
+        size = os.environ.get("ULTRON_DESKTOP_STT", "")
+        if self.lang == "ar" and (not size or size.endswith(".en")):
+            size = "small"  # the .en models know no Arabic, and base mishears a lot of it
+        stt = WhisperModel(size or "base.en", device="cpu", compute_type="int8")
         return wake, stt
+
+    def set_language(self, lang: str) -> None:
+        """The window's Settings changed the language you speak."""
+        if lang not in ("en", "ar") or lang == self.app.s["language"]:
+            return
+        self.app.s["language"] = lang
+        save_settings(self.app.s)
+        self.restart.set()
+
+    def set_accent(self, accent: str) -> None:
+        """Only the voice changes: no models to reload."""
+        if accent and accent != self.app.s.get("accent"):
+            self.app.s["accent"] = accent
+            save_settings(self.app.s)
+
+    def _load(self):
+        """The models for the chosen language. The first Arabic start downloads ~480 MB."""
+        self.lang = self.app.s["language"]
+        if self.lang == "ar":
+            self.app.mouth.say("أجهز اللغة العربية الآن. قد يستغرق ذلك بضع دقائق.")
+        while True:
+            try:
+                models = self._models()
+                break
+            except Exception:
+                log.warning("Speech models failed; retrying in 30 s", exc_info=True)
+                self.app.set_state("error")
+                time.sleep(30)
+                self.lang = self.app.s["language"]
+        if self.lang == "ar":
+            self.app.mouth.say("اللغة العربية جاهزة.")
+        log.info("Ears ready (%s)", self.lang)
+        return models
+
+    def _transcribe(self, stt, audio: np.ndarray) -> str:
+        """What was said, in the chosen language. Arabic mode also understands English."""
+        kw = {
+            "beam_size": 5,
+            "vad_filter": True,
+            "hotwords": os.environ.get("ULTRON_STT_HOTWORDS", "").strip() or None,
+        }
+        if self.lang == "ar":
+            segs, info = stt.transcribe(audio, language=None, **kw)
+            if info.language not in ("ar", "en"):  # heard as Persian, Urdu...
+                segs, _ = stt.transcribe(audio, language="ar", **kw)
+        else:
+            segs, _ = stt.transcribe(
+                audio, language="en", initial_prompt=_STT_HINTS, **kw
+            )
+        return " ".join(seg.text for seg in segs).strip()
+
+    def _yes_sir(self) -> None:
+        self.app.mouth.say("نعم سيدي؟" if self.lang == "ar" else "Yes, sir?")
+        self.app.conversing = True
 
     @staticmethod
     def burst_text(wake, audio: np.ndarray) -> str:
@@ -643,11 +712,13 @@ class Ears:
     def run(self) -> None:
         import sounddevice as sd
 
-        wake, stt = self._models()
-        log.info("Ears ready")
+        wake, stt = self._load()
         voice_id.ensure_model()  # first start: fetch it now, for the voice setup
         while True:
             self.restart.clear()
+            if self.lang != self.app.s["language"]:
+                wake = stt = None  # free the old models before loading the new ones
+                wake, stt = self._load()
             dev = pick_mic(self.app.s["mic"])
             try:
                 with sd.InputStream(
@@ -731,7 +802,10 @@ class Ears:
                     self.app.set_state("hearing")
                     self._hear(stream, stt, frames, noise, wake_word=True)
                 elif (
-                    mouth.speaking
+                    # Not in Arabic: the English wake model turns Ultron's own Arabic into
+                    # random words, so it would cut itself off. "Ultron" still interrupts.
+                    self.lang == "en"
+                    and mouth.speaking
                     and is_barge_in(
                         heard, [t for at, t in mouth.said if time.time() - at < 20]
                     )
@@ -765,28 +839,18 @@ class Ears:
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
                 if wake_word:
-                    self.app.mouth.say("Yes, sir?")
-                    self.app.conversing = True
+                    self._yes_sir()
                 return
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
         self.app.set_state("thinking")
         # beam 5 + the words Ultron hears most: as fast as greedy here, fewer mishearings
         # ("bug boundary"). For more accuracy set ULTRON_DESKTOP_STT=small (about 4x slower on CPU).
-        segs, _ = stt.transcribe(
-            audio,
-            language="en",
-            beam_size=5,
-            vad_filter=True,
-            initial_prompt=_STT_HINTS,
-            hotwords=os.environ.get("ULTRON_STT_HOTWORDS", "").strip() or None,
-        )
-        text = " ".join(seg.text for seg in segs).strip()
+        text = self._transcribe(stt, audio)
         text = _WAKE_PREFIX.sub("", text).strip()
         log.info("Heard: %s", text[:200])
         if not text or _HALLUCINATION.match(text):
             if wake_word:
-                self.app.mouth.say("Yes, sir?")
-                self.app.conversing = True
+                self._yes_sir()
             return
         if not voice_id.is_owner(audio):
             log.info("Ignored: not the owner's voice")
@@ -796,7 +860,7 @@ class Ears:
         if self.app.mouth.echo(text):
             log.info("Ignored: Ultron's own voice")
             return
-        if _STOP.match(text):
+        if _STOP.match(bare_arabic(text)):
             self.app.mouth.stop()
             self.app.conversing = False
             return
@@ -1194,6 +1258,8 @@ class UltronApp:
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
                 self.hud_listening = bool(d.get("hud_listening"))
+                self.ears.set_accent(d.get("accent") or "")
+                self.ears.set_language(d.get("language") or "")
                 vision = bool(d.get("vision_on"))
                 float_hud(vision and bool(d.get("vision_mini")))
                 self.pilot = (

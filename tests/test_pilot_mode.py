@@ -192,3 +192,54 @@ def test_open_app_understands_edge_browser(monkeypatch):
         "open_app", {"name": "the Edge browser"}, "open the edge browser"
     )
     assert asked == ["edge"] and out == "Opened the Edge browser."
+
+
+def _nvidia(monkeypatch, post):
+    from ultron.server import ultron_brain as b
+
+    url = "https://integrate.api.nvidia.com/v1/chat/completions"
+    auth = {"Authorization": "x"}
+    monkeypatch.setattr(b, "_endpoint", lambda m: (url, auth, "brain"))
+    monkeypatch.setattr(p, "MODEL", "nvidia/qwen/pilot")
+    monkeypatch.setattr(p, "_post", post)
+
+
+def test_direct_nvidia_turns_thinking_off_and_falls_back(monkeypatch):
+    import httpx
+
+    sent = []
+
+    def post(_httpx, _url, body, _headers):
+        sent.append((body["model"], body.get("reasoning_effort")))
+        if body["model"] == "qwen/pilot":
+            raise httpx.ReadTimeout("slow")
+        yield 'done "ok"'
+
+    _nvidia(monkeypatch, post)
+    assert list(p._stream([])) == ['done "ok"']
+    assert sent == [("qwen/pilot", "none"), ("brain", "none")]
+
+
+def test_a_stall_after_the_first_step_never_repeats_it(monkeypatch):
+    import httpx
+
+    sent = []
+
+    def post(_httpx, _url, body, _headers):
+        sent.append(body["model"])
+        yield 'type "a"\n'
+        raise httpx.ReadTimeout("slow")
+
+    _nvidia(monkeypatch, post)
+    got = []
+    try:
+        for piece in p._stream([]):
+            got.append(piece)
+    except httpx.ReadTimeout:
+        pass
+    assert got == ['type "a"\n'] and sent == ["qwen/pilot"]
+
+
+def test_an_answer_alone_is_not_a_failure(monkeypatch):
+    _, run_tool = _setup(monkeypatch, ['say "It is noon."\n'])
+    assert "".join(p.run("t", "what time is it", run_tool)).strip() == "It is noon."

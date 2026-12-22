@@ -1,3 +1,20 @@
+/** Latin and Arabic words. */
+export const WORDS = /[a-z0-9'\u0620-\u06d3]+/g;
+
+/** Mostly Arabic letters (an Arabic name in an English sentence doesn't count). */
+export function isArabic(text: string): boolean {
+  const arabic = (text.match(/[\u0620-\u064a\u0671-\u06d3]/g) ?? []).length;
+  return arabic > 0 && arabic * 2 >= (text.match(/[a-z]/gi) ?? []).length;
+}
+
+// Saying just one of these while Ultron talks stops it, with no reply.
+export const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
+// Separate: \b in JavaScript only knows Latin letters.
+const STOP_WORDS_AR = /^\s*(يا\s+)?([أاآإ]و?ل[اأ]?\s?[تط][يو]?ر[اع]?ون[\s،]+)?(توقف|قف|اسكت|كفى|يكفي|خلاص|بس|انتظر)[\s.!،]*([أاآإ]و?ل[اأ]?\s?[تط][يو]?ر[اع]?ون|من فضلك|لو سمحت)?[\s.!،]*$/;
+/** Without the optional vowel marks: "توقّف" and "توقف" are the same word. */
+const bareArabic = (s: string) => s.replace(/[\u064b-\u0652\u0670\u0640]/g, '');
+export const isStop = (said: string): boolean => STOP_WORDS.test(said) || STOP_WORDS_AR.test(bareArabic(said));
+
 /**
  * Heard text that is Ultron's own recent words coming back through a mic.
  * An echo repeats its words in order, so a heard word counts only inside a run
@@ -7,7 +24,7 @@
  * Same rule as the server's is_own_echo.
  */
 export function isPastEcho(heard: string, said: string[]): boolean {
-  const words = (s: string) => s.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+  const words = (s: string) => s.toLowerCase().match(WORDS) ?? [];
   const h = words(heard);
   const p = words(said.join(' '));
   if (h.length < 4) return false;
@@ -29,8 +46,8 @@ export function isPastEcho(heard: string, said: string[]): boolean {
  * "stop"/"wait" are handled separately. Same rule as the desktop app's is_barge_in.
  */
 export function isBargeIn(heard: string, speaking: string): boolean {
-  const said = speaking.toLowerCase().match(/[a-z0-9']+/g) ?? [];
-  const long = (heard.toLowerCase().match(/[a-z0-9']+/g) ?? []).filter((w) => w.length > 3);
+  const said = speaking.toLowerCase().match(WORDS) ?? [];
+  const long = (heard.toLowerCase().match(WORDS) ?? []).filter((w) => w.length > 3);
   const mine = long.filter((w) => said.some((r) => r === w || r.startsWith(w.slice(0, 4))));
   return long.length >= 3 && mine.length < 0.3 * long.length;
 }

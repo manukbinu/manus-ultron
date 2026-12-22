@@ -20,6 +20,15 @@ PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
 RATE = os.environ.get("ULTRON_RATE", "-6%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", "hi-IN-MadhurNeural")
+# Arabic too: an English voice skips Arabic letters. The accent follows "Language you
+# speak"; ULTRON_ARABIC_VOICE overrides it with any Edge voice.
+ARABIC_VOICES = {
+    "ar-SA": "ar-SA-HamedNeural",
+    "ar-AE": "ar-AE-HamdanNeural",
+    "ar-EG": "ar-EG-ShakirNeural",
+    "ar-LB": "ar-LB-RamiNeural",
+}
+ARABIC_VOICE = os.environ.get("ULTRON_ARABIC_VOICE", "")
 # Hindi in Latin letters ("haan sir, koi aur baat") too: the model often writes it that
 # way, and the Hindi voice reads it far better (Whisper check: 0.97 vs 0.78 match).
 # ponytail: a word list, not a language model; grow it from what Ultron actually says.
@@ -38,6 +47,23 @@ def is_hindi(text: str) -> bool:
     words = re.findall(r"[a-z]+", text.lower())
     hits = sum(w in _HINGLISH for w in words)
     return hits >= 2 and hits >= 0.25 * len(words)
+
+
+def is_arabic(text: str) -> bool:
+    """Mostly Arabic letters (an Arabic name in an English sentence doesn't count)."""
+    arabic = len(re.findall("[\u0620-\u064a\u0671-\u06d3]", text))
+    return arabic > 0 and arabic * 2 >= len(re.findall("[A-Za-z]", text))
+
+
+def bare_arabic(text: str) -> str:
+    """Without the optional vowel marks: "توقّف" and "توقف" are the same word."""
+    return re.sub("[\u064b-\u0652\u0670\u0640]", "", text)
+
+
+def _voice_for(text: str, voice: str | None = None, accent: str = "") -> str:
+    if is_arabic(text):
+        return ARABIC_VOICE or ARABIC_VOICES.get(accent, ARABIC_VOICES["ar-SA"])
+    return HINDI_VOICE if is_hindi(text) else voice or VOICE
 
 
 def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
@@ -80,8 +106,11 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
-def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
-    """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
+def synth(
+    text: str, voice: str | None = None, accent: str = ""
+) -> tuple[np.ndarray, int]:
+    """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS).
+    `accent` picks the Arabic voice, e.g. "ar-EG"."""
     import edge_tts
     import soundfile as sf
 
@@ -89,7 +118,7 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
         buf = b""
         async for chunk in edge_tts.Communicate(
             text,
-            HINDI_VOICE if is_hindi(text) else voice or VOICE,
+            _voice_for(text, voice, accent),
             rate=RATE,
             pitch=PITCH,
         ).stream():

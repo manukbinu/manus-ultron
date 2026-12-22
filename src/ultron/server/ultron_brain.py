@@ -30,6 +30,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ultron.server.ultron_safety import log_action, recent_actions, redact
+from ultron.ultron_voice import ARABIC_VOICES, bare_arabic, is_arabic
 
 logger = logging.getLogger(__name__)
 
@@ -101,12 +102,26 @@ _YES = re.compile(
     r"haan?|ha|ji|bhej( do|o)?|haan bhej( do)?)\b[\s.!,]*(please|sir|ultron)?[\s.!]*$",
     re.I,
 )
+# Arabic approval: the whole sentence must be the yes, like the English one.
+_YES_AR = re.compile(
+    r"^\s*(نعم|[أا]جل|[أا]يو[هةا]|تمام|موافق|[أا]كيد|[أا]رسل(ه|ها)?( ال[آا]ن)?|تأكيد)[\s.!،,]*"
+    r"(من فضلك|لو سمحت|(يا )?سيدي|(يا )?[أا]لترون|[أا]رسل(ه|ها)?( ال[آا]ن)?)?[\s.!،]*$"
+)
+_NO_AR = re.compile(r"^\s*(لا|كلا|[إأا]لغ(اء|ي|ها|ه|يها|يه)?|توقف|قف)\b")
 _NO = re.compile(r"^\s*(no|nope|nah|cancel|stop|don'?t|mat|nahi|rehne do)\b", re.I)
 _YES_AND = re.compile(
     r"^\s*(yes|yeah|yep|ok(ay)?|sure|go ahead|haan?)\b[\s,.!]*(.*)$", re.I
 )
 _YES_FILLER = set("the it that this please now app ultron sir and".split())
 _UNSURE = set("no not don dont cancel stop wait but instead keep".split())
+
+
+def _says_yes(said: str) -> bool:
+    return bool(_YES.match(said) or _YES_AR.match(bare_arabic(said)))
+
+
+def _says_no(said: str) -> bool:
+    return bool(_NO.match(said) or _NO_AR.match(bare_arabic(said)))
 
 
 def _restates(said: str, question: str) -> bool:
@@ -849,9 +864,15 @@ def _who(addr: str) -> str:
     )
 
 
-def _announce(d: dict[str, Any]) -> str:
+def _announce(d: dict[str, Any], said: str = "") -> str:
+    arabic = is_arabic(said)
     if d.get("kind") == "pc":
-        return d["say"]
+        return d["say"] + (" قل نعم للتأكيد، أو إلغاء." if arabic else "")
+    if arabic:
+        return (
+            f"هذه مسودة الرسالة إلى {_who(d['to'])}. الموضوع: {d['subject']}. النص: {d['body']} "
+            "قل أرسل لإرسالها، أو إلغاء لحذفها."
+        )
     return (
         f"Here's the draft to {_who(d['to'])}. Subject: {d['subject']}. Message: {d['body']} "
         "Say send to send it, or cancel to discard it."
@@ -861,7 +882,7 @@ def _announce(d: dict[str, Any]) -> str:
 def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     """Handle a pending draft/action. Returns the reply, or None to continue normally."""
     if draft.get("kind") == "pc":
-        if _YES.match(last) or _restates(last, draft.get("say", "")):
+        if _says_yes(last) or _restates(last, draft.get("say", "")):
             mod_name = draft.get("mod", "ultron.server.pc_control")
             mod = next((m for m in _modules() if m.__name__ == mod_name), None)
             if mod is None:
@@ -873,9 +894,9 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
                 result = f"That didn't work: {exc}"
             log_action(conv, f"approved:{draft['action']}", draft["args"], result)
             return result
-        if _NO.match(last):
-            return "Okay, cancelled."
-    elif _YES.match(last):
+        if _says_no(last):
+            return "حسنًا، تم الإلغاء." if is_arabic(last) else "Okay, cancelled."
+    elif _says_yes(last):
         try:
             send_email(draft["to"], draft["subject"], draft["body"])
             log_action(
@@ -884,11 +905,15 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
                 {"to": draft["to"], "subject": draft["subject"]},
                 "sent",
             )
+            if is_arabic(last):
+                return f"تم. أُرسلت رسالتك إلى {_who(draft['to'])}."
             return f"Done. Your email to {_who(draft['to'])} has been sent."
         except Exception as exc:
             logger.warning("Sending email failed: %s", exc)
             return f"I couldn't send that email: {exc}"
-    if _NO.match(last):
+    if _says_no(last):
+        if is_arabic(last):
+            return "حسنًا، حذفت المسودة."
         return "Okay, I've discarded that draft."
     return None  # anything else: the draft is dropped and the message handled normally
 
@@ -905,6 +930,8 @@ _FILLER = re.compile(
     re.I,
 )
 _N = r"(\d{1,3})\s*(%|percent)?"
+# "Language you speak" in the window ("" = not reported yet), and its Arabic accent
+_LANGUAGE = {"now": "", "accent": ""}
 _RESTART = {"at": 0.0}  # the desktop app restarts (and reloads code) when this moves
 
 
@@ -1593,7 +1620,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 if live and "page open in the user's" in live
                 else "desktop_elements first to see the screen"
             )
-            + "); never say it's done without a tool doing it.",
+            + "); never say it's done without a tool doing it."
+            + (
+                " Reply only in simple spoken Arabic, in Arabic script (keep app names in "
+                "Latin letters), whatever language the data above is in."
+                if is_arabic(last)
+                else ""
+            ),
         }
     )
     nudged = shown = checked = False
@@ -1760,7 +1793,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         if conv in _DRAFTS:
             # Read the draft back from code, not the model: what the user
             # approves is exactly what would be sent (no paraphrased recipient).
-            yield (" " if shown else "") + _announce(_DRAFTS[conv])
+            yield (" " if shown else "") + _announce(_DRAFTS[conv], last)
             return
         if conv in _FINAL:
             yield (" " if shown else "") + _FINAL.pop(conv)
@@ -1910,7 +1943,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
             for item in reply_events(req.conversation_id, messages):
                 if isinstance(item, str):
                     said += item
-                    if re.search(r"[.!?।]\s*$", said):
+                    if re.search(r"[.!?।؟]\s*$", said):
                         assistant_tools.remember_said(said)
                         said = ""
                     yield item
@@ -1933,6 +1966,7 @@ def ultron_reply_stream(req: _ReplyRequest, request: Request) -> StreamingRespon
 
 class _SpeakRequest(BaseModel):
     text: str = Field(max_length=1500)
+    accent: str = Field(default="", max_length=10)  # "ar-EG": which Arabic voice
 
 
 @ultron_router.post("/v1/ultron/speak")
@@ -1942,7 +1976,7 @@ def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
     from ultron import ultron_voice
 
     try:
-        audio, sr = ultron_voice.synth(req.text)
+        audio, sr = ultron_voice.synth(req.text, accent=req.accent)
     except Exception as exc:
         logger.warning("Ultron voice failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="voice unavailable") from exc
@@ -2310,7 +2344,7 @@ def ultron_presence_set(request: Request, body: dict[str, Any]) -> dict[str, Any
 
 @ultron_router.get("/v1/ultron/events")
 def ultron_events(
-    request: Request, client: str = "hud", listening: bool = False
+    request: Request, client: str = "hud", listening: bool = False, language: str = ""
 ) -> dict[str, Any]:
     """Reminders / morning brief waiting to be spoken. The HUD reports when it
     is listening so the background desktop app pauses its own mic (no double answers)."""
@@ -2321,6 +2355,10 @@ def ultron_events(
 
     if client == "hud" and listening:
         assistant_tools._HUD_LISTENING["at"] = _time.time()
+    # The desktop app listens in the same language, and speaks with the same accent.
+    if client == "hud" and (language in ("en", "ar") or language in ARABIC_VOICES):
+        _LANGUAGE["now"] = language[:2]
+        _LANGUAGE["accent"] = language if language in ARABIC_VOICES else ""
     # A HUD tab that isn't listening leaves events for the desktop app to speak.
     take = client != "hud" or listening
     from ultron import owner_lock
@@ -2329,6 +2367,8 @@ def ultron_events(
     return {
         "events": assistant_tools.pop_events() if take else [],
         "hud_listening": _time.time() - assistant_tools._HUD_LISTENING["at"] < 8,
+        "language": _LANGUAGE["now"],
+        "accent": _LANGUAGE["accent"],
         "look": sentinel_mode.look(),
         "restart_at": _RESTART["at"],
         "voice_setup_at": _VOICE_SETUP["at"],

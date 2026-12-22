@@ -224,9 +224,10 @@ def is_own_echo(heard: str) -> bool:
     repeats them in order, so a heard word counts only inside a run of 3+ words Ultron
     also said in a row (first 4 letters is enough: recognizers mishear a little).
     Echo = 4+ words, 70% in such runs. The user reusing a few of its words is not."""
-    h = re.findall(r"[a-z0-9']+", heard.lower())
+    word = "[a-z0-9'\u0620-\u06d3]+"  # Latin and Arabic
+    h = re.findall(word, heard.lower())
     p = re.findall(
-        r"[a-z0-9']+", " ".join(t for at, t in _SAID if time.time() - at < 20).lower()
+        word, " ".join(t for at, t in _SAID if time.time() - at < 20).lower()
     )
     if len(h) < 4:
         return False

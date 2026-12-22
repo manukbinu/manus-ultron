@@ -29,6 +29,9 @@ USE IT
   - Or click the glowing ball / type in the box at the bottom.
   - The first time, it asks you to read 3 short sentences so it only
     listens to your voice.
+  - To speak Arabic: open Ultron, then Settings > "Language you speak" >
+    Arabic. The first time it downloads about 480 MB, so give it a few
+    minutes. Start with "Ultron", then continue in Arabic.
   - Pilot mode ("Ultron, pilot mode. Open Calculator and add 12 and 30.")
     lets it move the mouse. Press Esc twice or move the mouse to stop it.
 

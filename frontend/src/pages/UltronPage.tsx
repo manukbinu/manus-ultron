@@ -5,7 +5,7 @@ import { ChevronDown, Crosshair, Eye, History, Mic, MicOff, Send, Settings2, Squ
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, onPhone, saveLink, speakNative, stopNative, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
-import { isBargeIn, isPastEcho, tooShortToJudge } from '../lib/echo';
+import { isArabic, isBargeIn, isPastEcho, isStop, tooShortToJudge, WORDS } from '../lib/echo';
 import { monthStats } from '../lib/supportStats';
 import { useSupporter } from '../lib/early';
 import { checkKey, saveKey } from '../lib/license';
@@ -56,7 +56,7 @@ const KOKORO_VOICES = [
 type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN';
+  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'ar-SA' | 'ar-AE' | 'ar-EG' | 'ar-LB';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -99,9 +99,7 @@ const HISTORY_LIMIT = 12;
 const FRESH_KEY = 'ultron.freshFrom'; // history before this (unix s) isn't sent to the model
 const NEW_CHAT = /^\W*(ultron\W+)?(start (a )?)?(new|fresh) (conversation|chat)\W*$|^\W*(ultron\W+)?forget (this|our) (conversation|chat)\W*$/i;
 const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
-// Saying just one of these while Ultron talks stops it, with no reply.
 const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
-const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -151,6 +149,9 @@ function systemPrompt(s: Settings): string {
   const language =
     s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
+      : s.lang.startsWith('ar')
+      ? 'Reply in simple spoken Arabic written in Arabic script (keep app and product names in Latin letters). ' +
+        'If the user speaks English, reply in English.'
       : // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.
         'Reply in English. If the user speaks Hindi or Hinglish, reply in simple Hindi written in Devanagari script ' +
         '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them.';
@@ -223,11 +224,11 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
 }
 
 /** Ultron's voice from the local server (deep neural voice + metallic effect). */
-async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
+async function ultronSpeech(text: string, lang: string, signal?: AbortSignal): Promise<Blob> {
   const r = await fetch(hub() + '/v1/ultron/speak', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ text: text.slice(0, 1500) }),
+    body: JSON.stringify({ text: text.slice(0, 1500), accent: lang.startsWith('ar') ? lang : '' }),
     signal,
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
@@ -567,9 +568,9 @@ export function UltronPage() {
     }
     // After Ultron stops, a short answer like "send"/"cancel" is the user,
     // even though the draft read-back contains those words.
-    if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)) return false;
-    const reply: string[] = spokenRef.current.toLowerCase().match(/[a-z0-9']+/g) ?? [];
-    const all: string[] = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+    if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b|^\s*(نعم|لا|أرسل|ارسل|إلغاء|الغاء|توقف)(?=\s|[.!،]|$)/i.test(heard)) return false;
+    const reply: string[] = spokenRef.current.toLowerCase().match(WORDS) ?? [];
+    const all: string[] = heard.toLowerCase().match(WORDS) ?? [];
     // Ignore little words ("the", "to", "it") that match any reply.
     const words = all.filter((w) => w.length > 3);
     if (!words.length) return all.length > 0 && all.every((w) => reply.includes(w));
@@ -589,7 +590,7 @@ export function UltronPage() {
   const stripEcho = useCallback((heard: string): string => {
     const recent = phaseRef.current === 'speaking' || phaseRef.current === 'thinking' || Date.now() - spokeAtRef.current < 4000;
     if (!recent) return heard;
-    const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
+    const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9'\u0620-\u06d3]/g, '');
     const reply = (spokenRef.current.match(/\S+/g) ?? []).map(norm).filter(Boolean);
     const toks = heard.match(/\S+/g) ?? [];
     const words = toks.map(norm);
@@ -669,7 +670,7 @@ export function UltronPage() {
       // or the desktop app talking, used to cut it off mid-sentence).
       const p = phaseRef.current;
       if ((p === 'speaking' || p === 'thinking') && settingsRef.current.bargeIn) {
-        if (STOP_WORDS.test(live) || isBargeIn(live, spokenRef.current)) bargeRef.current();
+        if (isStop(live) || isBargeIn(live, spokenRef.current)) bargeRef.current();
       }
       window.clearTimeout(timer);
       timer = window.setTimeout(commit, settingsRef.current.pauseMs);
@@ -776,12 +777,19 @@ export function UltronPage() {
         const s = settingsRef.current;
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
+        const arabic = isArabic(text);
+        const lang = hindi ? 'hi-IN' : arabic ? (s.lang.startsWith('ar') ? s.lang : 'ar-SA') : s.lang.startsWith('ar') ? 'en-US' : s.lang;
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang).catch(() => undefined).then(resolve);
+        if (onPhone()) return void speakNative(text, lang).catch(() => undefined).then(resolve);
         const u = new SpeechSynthesisUtterance(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        const all = speechSynthesis.getVoices();
+        const v = hindi
+          ? all.find((x) => x.lang === 'hi-IN')
+          : arabic
+            ? all.find((x) => x.lang === lang) || all.find((x) => x.lang.startsWith('ar'))
+            : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
-        if (hindi) u.lang = 'hi-IN';
+        if (hindi || arabic) u.lang = lang;
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -849,12 +857,12 @@ export function UltronPage() {
       const engine = isSynced() ? s.engine : 'browser';
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
-        if (!/[a-z0-9\u0900-\u097f]/i.test(clean)) return; // Hindi-only sentences are speech too
+        if (!/[a-z0-9\u0900-\u097f\u0620-\u06d3]/i.test(clean)) return; // Hindi- or Arabic-only sentences are speech too
         const audio =
-          engine === 'kokoro'
+          engine === 'kokoro' && !isArabic(clean) // Kokoro has no Arabic voice
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
-            : engine === 'ultron'
-              ? ultronSpeech(clean, abort.signal).catch(() => null)
+            : engine !== 'browser'
+              ? ultronSpeech(clean, s.lang, abort.signal).catch(() => null)
               : null;
         playing = playing.then(async () => {
           if (runId !== runIdRef.current) return;
@@ -902,7 +910,7 @@ export function UltronPage() {
         replyRef.current = cleanForSpeech(full);
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
+        while ((m = pending.match(/^([\s\S]*?[.!?…।؟])(\s+)/))) {
           speak(m[1]);
           pending = pending.slice(m[0].length);
         }
@@ -1001,11 +1009,11 @@ export function UltronPage() {
       say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
-      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
+      for (const part of shown.match(/[^.!?…।؟]+[.!?…।؟]*\s*/g) || [shown]) {
         if (runId !== runIdRef.current) return;
         if (s.engine !== 'browser') {
-          const blob = await (s.engine === 'ultron'
-            ? ultronSpeech(part)
+          const blob = await (s.engine === 'ultron' || isArabic(part) // Kokoro has no Arabic voice
+            ? ultronSpeech(part, s.lang)
             : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
           if (blob) await playKokoro(blob, runId);
           else await playBrowser(part, runId);
@@ -1023,7 +1031,9 @@ export function UltronPage() {
     const tick = () => {
       // While the setup records your voice the desktop app must not answer it either.
       const listening = streamRef.current || tourRef.current !== null ? 1 : 0;
-      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
+      // The desktop app ("Ultron" wake word) listens in the language chosen here.
+      const language = onPhone() ? '' : `&language=${settingsRef.current.lang.startsWith('ar') ? settingsRef.current.lang : 'en'}`;
+      fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}${language}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (d?.look === 'humanoid' || d?.look === 'orb') setLookState(d.look);
@@ -1059,11 +1069,11 @@ export function UltronPage() {
       if (phaseRef.current === 'thinking' || phaseRef.current === 'speaking') {
         if (!settingsRef.current.bargeIn) return;
         // Only you stop it: a stop word, or words that are mostly not its own.
-        if (!STOP_WORDS.test(said) && !isBargeIn(said, spokenRef.current)) return;
+        if (!isStop(said) && !isBargeIn(said, spokenRef.current)) return;
         interrupt();
       }
       // "stop" / "wait" just silences Ultron (already done above); no reply.
-      if (STOP_WORDS.test(said)) return resume();
+      if (isStop(said)) return resume();
       const ignore = (why: string) => {
         if (said) setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (${why}).` }]);
         resume();
@@ -1072,13 +1082,13 @@ export function UltronPage() {
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
       if (settingsRef.current.wakeWord) {
         // ponytail: fuzzy list of how speech-to-text tends to mishear "Ultron".
-        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b/i;
+        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b|[أاآإ]و?ل[اأ]?\s?[تط][يو]?ر[اع]?ون/i;
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
         if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
         if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        said = said.replace(new RegExp(`^.*?(?:${WAKE.source})[,.!?،؟]?\\s*`, 'i'), '') || 'Yes?';
       }
       await respond(said);
     },
@@ -1096,7 +1106,7 @@ export function UltronPage() {
     console.info('[ultron] utterance recorded:', blob?.size ?? 0, 'bytes');
     if (!blob || blob.size < 2000) return resume();
     try {
-      const { text } = await transcribeAudio(blob, 'utterance.webm');
+      const { text } = await transcribeAudio(blob, 'utterance.webm', settingsRef.current.lang.startsWith('ar') ? 'ar' : '');
       await handleHeard(text || '');
     } catch (e) {
       orbBeat('errorAt');
@@ -1393,7 +1403,7 @@ export function UltronPage() {
             .filter((l) => l.role !== 'system')
             .slice(-2)
             .map((l, i) => (
-              <p key={i} className={`jv-cap jv-cap-${l.role}`}>
+              <p key={i} dir="auto" className={`jv-cap jv-cap-${l.role}`}>
                 {l.text || '···'}
               </p>
             ))}
@@ -1471,7 +1481,7 @@ export function UltronPage() {
             {log.map((l, i) => (l.role !== 'system' || l.text.endsWith('(not your voice).')) && (
               <p key={i} className={`jv-line jv-${l.role}`}>
                 <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
-                {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
+                {l.text ? <span className="jv-text" dir="auto">{l.text}</span> : <span className="jv-dots" aria-label="thinking">···</span>}
               </p>
             ))}
           </div>
@@ -1512,7 +1522,7 @@ export function UltronPage() {
               </button>
             )}
           </div>
-          <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
+          <p className="jv-live" dir="auto" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
         </div>
 
         <div className="jv-right">
@@ -1655,7 +1665,7 @@ export function UltronPage() {
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
+        <input id="jv-input" dir={draft ? 'auto' : undefined} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
         <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
@@ -1825,6 +1835,10 @@ export function UltronPage() {
                 <option value="en-GB">English (UK)</option>
                 <option value="en-US">English (US)</option>
                 <option value="hi-IN">Hindi (Ultron replies in Hindi)</option>
+                <option value="ar-SA">العربية · Arabic (Saudi / Gulf)</option>
+                <option value="ar-AE">العربية · Arabic (UAE)</option>
+                <option value="ar-EG">العربية · Arabic (Egypt)</option>
+                <option value="ar-LB">العربية · Arabic (Lebanon / Levant)</option>
               </select>
             </label>
 
@@ -2144,6 +2158,7 @@ const CSS = `
 .jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .jv-line{flex:none;margin:0;font-size:15px;line-height:1.55}
 .jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+.jv-text{display:block;text-align:start}
 .jv-ultron b{color:var(--acc)}
 .jv-system{color:#ffb4a8;font-size:13px}
 .jv-hint{margin:0;color:var(--muted);font-size:14px}

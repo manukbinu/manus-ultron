@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Arabic.** Choose Arabic under Settings > "Language you speak" and Ultron listens,
+answers and speaks in Arabic, in the window and from the desktop wake word (say
+"Ultron", then Arabic). The desktop app then uses the multilingual Whisper `small`
+model (~480 MB, downloaded once). The voice follows the accent you pick
+(Saudi, UAE, Egypt, Lebanon); `ULTRON_ARABIC_VOICE` overrides it. Arabic text reads
+right to left.
+
 **Vision mode.** Press **Vision mode** (under the core or the eye in the top bar) or
 say "Ultron, vision mode", and your webcam fills the HUD. Show Ultron anything and
 ask: calories in your food, whether the chicken is cooked, how your makeup looks,

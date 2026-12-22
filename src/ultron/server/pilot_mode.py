@@ -219,15 +219,25 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
         "stream": True,
     }
     tries = [body]
-    if not headers:  # OmniRoute: Pilot's own model first, the brain's if that fails
+    # Without this NVIDIA's models think silently until the 400 tokens are gone, and
+    # Pilot gets an empty answer ("I couldn't work out what to do next") every time.
+    if b._accepts_reasoning_effort(url, headers):
         body["reasoning_effort"] = "none"
+    # Pilot's own model first, the brain's if that fails
+    if not headers:  # OmniRoute
         tries.insert(0, {**body, "model": MODEL})
+    elif "integrate.api.nvidia.com" in url and MODEL.startswith("nvidia/"):
+        # the same model straight from NVIDIA, without OmniRoute's "nvidia/" prefix
+        tries.insert(0, {**body, "model": MODEL.removeprefix("nvidia/")})
     for i, req in enumerate(tries):
+        got = False
         try:
-            yield from _post(httpx, url, req, headers)
+            for piece in _post(httpx, url, req, headers):
+                got = True
+                yield piece
             return
-        except httpx.HTTPStatusError:
-            if i == len(tries) - 1:
+        except (httpx.HTTPStatusError, httpx.TimeoutException):
+            if got or i == len(tries) - 1:  # never repeat steps already done
                 raise
             logger.warning("Pilot model %s failed; using the brain's", req["model"])
 
@@ -407,7 +417,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     + f"\n\nScreen now:\n{screen}",
                 },
             ]
-            acted = False
+            acted = talked = False
             for line in _lines(_stream(msgs)):
                 step = parse(line)
                 if step is None:
@@ -420,6 +430,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 elif stop.moved():  # but not between Ultron's own actions
                     break
                 if cmd == "say":
+                    talked = True
                     yield a["text"] + " "
                     continue
                 if cmd == "done":
@@ -456,6 +467,9 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                     break  # look at the new screen before going on
             if stop.why:
                 yield finish(stop.why, "stopped")
+                return
+            if talked and not acted:  # it only answered: nothing to do on the PC
+                finish("", "done")
                 return
             if not acted:  # the model wrote no command: say so, never a bare "Done."
                 last = done_lines[-1].split(" -> ", 1)[-1] if done_lines else ""
